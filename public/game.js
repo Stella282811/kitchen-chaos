@@ -1,448 +1,501 @@
+import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js";
+
 const socket = io();
 
-const menu = document.getElementById("menu");
-const lobby = document.getElementById("lobby");
-const game = document.getElementById("game");
+const $ = id => document.getElementById(id);
 
-const playerName = document.getElementById("playerName");
-const roomInput = document.getElementById("roomCode");
-const menuMessage = document.getElementById("menuMessage");
-
-const createBtn = document.getElementById("createBtn");
-const joinBtn = document.getElementById("joinBtn");
-const startBtn = document.getElementById("startBtn");
-const copyBtn = document.getElementById("copyBtn");
-
-const roomCodeDisplay = document.getElementById("roomCodeDisplay");
-const playersCount = document.getElementById("playersCount");
-const playersList = document.getElementById("playersList");
-const lobbyMessage = document.getElementById("lobbyMessage");
-
-const scoreDisplay = document.getElementById("score");
-const orderDisplay = document.getElementById("order");
-const noticeDisplay = document.getElementById("notice");
-
-const canvas = document.getElementById("gameCanvas");
-const ctx = canvas.getContext("2d");
+const menu = $("menu");
+const lobby = $("lobby");
+const game = $("game");
 
 let currentRoom = null;
 let currentState = null;
 let myPlayer = null;
 
-let keys = {};
-let touchDirection = null;
-let lastMoveTime = 0;
-let moveSpeed = 4;
+let scene, camera, renderer;
+let playerObjects = {};
+let ingredientObjects = {};
+
+let direction = null;
+let lastMove = 0;
+let moving = false;
+
+const playerName = $("playerName");
+const roomInput = $("roomCode");
 
 function showScreen(screen) {
-    menu.classList.add("hidden");
-    lobby.classList.add("hidden");
-    game.classList.add("hidden");
-
+    [menu, lobby, game].forEach(el => el.classList.add("hidden"));
     screen.classList.remove("hidden");
 }
 
-function getName() {
-    return playerName.value.trim() || "Повар";
-}
-
-function showError(message) {
-    menuMessage.textContent = message;
-    lobbyMessage.textContent = message;
-}
-
 function createRoom() {
-    createBtn.disabled = true;
-
     socket.emit("createRoom", {
-        name: getName()
+        name: playerName.value || "Повар"
     }, result => {
-        createBtn.disabled = false;
-
-        if (!result || !result.ok) {
-            showError(result?.error || "Не удалось создать комнату");
+        if (!result?.ok) {
+            $("menuMessage").textContent = result?.error || "Ошибка";
             return;
         }
 
         currentRoom = result.code;
-        roomCodeDisplay.textContent = currentRoom;
-
+        $("roomCodeDisplay").textContent = currentRoom;
         showScreen(lobby);
     });
 }
 
 function joinRoom() {
-    const code = roomInput.value.trim().toUpperCase();
-
-    if (!code) {
-        showError("Введите код комнаты");
-        return;
-    }
-
-    joinBtn.disabled = true;
-
     socket.emit("joinRoom", {
-        code,
-        name: getName()
+        code: roomInput.value.toUpperCase(),
+        name: playerName.value || "Повар"
     }, result => {
-        joinBtn.disabled = false;
-
-        if (!result || !result.ok) {
-            showError(result?.error || "Не удалось войти");
+        if (!result?.ok) {
+            $("menuMessage").textContent = result?.error || "Ошибка";
             return;
         }
 
         currentRoom = result.code;
-        roomCodeDisplay.textContent = currentRoom;
-
+        $("roomCodeDisplay").textContent = currentRoom;
         showScreen(lobby);
     });
 }
 
-createBtn.addEventListener("click", createRoom);
-joinBtn.addEventListener("click", joinRoom);
+$("createBtn").onclick = createRoom;
+$("joinBtn").onclick = joinRoom;
 
-startBtn.addEventListener("click", () => {
-    startBtn.disabled = true;
-
-    socket.emit("startGame", {}, result => {
-        startBtn.disabled = false;
-
-        if (!result || !result.ok) {
-            lobbyMessage.textContent =
-                result?.error || "Не удалось начать игру";
-        }
-    });
-});
-
-copyBtn.addEventListener("click", async () => {
-    const link = `${location.origin}${location.pathname}?room=${currentRoom}`;
+$("copyBtn").onclick = async () => {
+    const link = location.origin + location.pathname + "?room=" + currentRoom;
 
     try {
         await navigator.clipboard.writeText(link);
-        copyBtn.textContent = "ССЫЛКА СКОПИРОВАНА!";
+        $("copyBtn").textContent = "СКОПИРОВАНО!";
     } catch {
         prompt("Скопируйте ссылку:", link);
     }
-});
+};
 
-// Получение состояния комнаты
+$("startBtn").onclick = () => {
+    socket.emit("startGame", {}, result => {
+        if (!result?.ok) {
+            $("lobbyMessage").textContent = result?.error || "Ошибка";
+        }
+    });
+};
+
 socket.on("state", state => {
     currentState = state;
 
     const players = Object.values(state.players || {});
-    const count = players.length;
-
-    playersCount.textContent = `Игроки: ${count}/2`;
-
-    playersList.innerHTML = "";
-
-    players.forEach((player, index) => {
-        const element = document.createElement("p");
-        element.textContent =
-            `${index + 1}. ${player.name || "Повар"}`;
-
-        playersList.appendChild(element);
-    });
-
     const isHost = state.hostId === socket.id;
 
-    startBtn.classList.toggle(
+    $("playersCount").textContent = `Игроки: ${players.length}/2`;
+
+    $("playersList").innerHTML = players
+        .map((p, i) => `<p>${i + 1}. ${escapeHTML(p.name)}</p>`)
+        .join("");
+
+    $("startBtn").classList.toggle(
         "hidden",
         !isHost || state.started
     );
 
-    startBtn.disabled = count !== 2;
-
-    if (isHost && count < 2) {
-        lobbyMessage.textContent = "Ожидаем второго повара...";
-    } else if (isHost && count === 2 && !state.started) {
-        lobbyMessage.textContent = "Оба повара готовы! Можно начинать.";
-    } else if (!isHost && !state.started) {
-        lobbyMessage.textContent = "Ожидаем начала игры от создателя...";
-    }
+    $("startBtn").disabled = players.length !== 2;
 
     if (state.started) {
-        showScreen(game);
-        orderDisplay.textContent = state.order;
-        noticeDisplay.textContent = state.notice;
-        scoreDisplay.textContent = state.score;
+        $("order").textContent = state.order;
+        $("notice").textContent = state.notice;
+        $("score").textContent = state.score;
 
-        myPlayer = state.players[socket.id] || null;
+        showScreen(game);
+
+        if (!renderer) {
+            init3D();
+        }
+
+        updateWorld();
     } else {
+        $("lobbyMessage").textContent =
+            players.length === 2
+                ? "Оба повара готовы! Можно начинать."
+                : "Ожидаем второго повара...";
+
         showScreen(lobby);
     }
 });
 
-socket.on("disconnect", () => {
-    lobbyMessage.textContent = "Соединение потеряно. Переподключаемся...";
-});
+function escapeHTML(value) {
+    return String(value).replace(/[&<>"']/g, char => ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;"
+    })[char]);
+}
 
-socket.on("connect", () => {
-    if (currentRoom) {
-        lobbyMessage.textContent = "Соединение восстановлено.";
+// Создание 3D-кухни
+function init3D() {
+    const container = $("game3d");
+
+    scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x9bd5ed);
+
+    camera = new THREE.PerspectiveCamera(
+        45,
+        container.clientWidth / container.clientHeight,
+        0.1,
+        100
+    );
+
+    camera.position.set(0, 13, 13);
+    camera.lookAt(0, 0, 0);
+
+    renderer = new THREE.WebGLRenderer({
+        antialias: true
+    });
+
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.setSize(container.clientWidth, container.clientHeight);
+
+    renderer.shadowMap.enabled = true;
+
+    container.appendChild(renderer.domElement);
+
+    const ambient = new THREE.HemisphereLight(
+        0xffffff,
+        0x776655,
+        2
+    );
+
+    scene.add(ambient);
+
+    const sun = new THREE.DirectionalLight(0xffffff, 2);
+    sun.position.set(5, 10, 5);
+    sun.castShadow = true;
+
+    scene.add(sun);
+
+    // Пол кухни
+    const floor = new THREE.Mesh(
+        new THREE.BoxGeometry(12, 0.3, 9),
+        new THREE.MeshStandardMaterial({ color: 0xd6ad78 })
+    );
+
+    floor.position.y = -0.2;
+    floor.receiveShadow = true;
+    scene.add(floor);
+
+    // Плитка
+    for (let x = -5; x <= 5; x++) {
+        for (let z = -4; z <= 4; z++) {
+            const tile = new THREE.Mesh(
+                new THREE.BoxGeometry(0.95, 0.02, 0.95),
+                new THREE.MeshStandardMaterial({
+                    color: (x + z) % 2 === 0 ? 0xf2dfbd : 0xe8cea7
+                })
+            );
+
+            tile.position.set(x, -0.025, z);
+            scene.add(tile);
+        }
     }
-});
 
-// Управление клавиатурой
-document.addEventListener("keydown", event => {
-    keys[event.key.toLowerCase()] = true;
-});
+    // Стены
+    addBox(12, 2, 0.3, 0, 1, -4.5, 0xf4e4ca);
+    addBox(0.3, 2, 9, -6, 1, 0, 0xf4e4ca);
+    addBox(0.3, 2, 9, 6, 1, 0, 0xf4e4ca);
 
-document.addEventListener("keyup", event => {
-    keys[event.key.toLowerCase()] = false;
-});
+    // Центральный рабочий стол
+    addBox(3, 0.7, 1.2, 0, 0.35, -2.7, 0x81502c);
+    addBox(3.1, 0.12, 1.3, 0, 0.76, -2.7, 0xd9a66c);
 
-// Управление на телефоне
-document.querySelectorAll("[data-dir]").forEach(button => {
-    button.addEventListener("pointerdown", event => {
-        event.preventDefault();
-        touchDirection = button.dataset.dir;
+    // Разделочные столы
+    addBox(1.7, 0.7, 1.3, -4.5, 0.35, -2, 0x8b572f);
+    addBox(1.7, 0.7, 1.3, 4.5, 0.35, -2, 0x8b572f);
+
+    // Плиты
+    addBox(1.7, 0.7, 1.3, -4.5, 0.35, 2, 0x444444);
+    addBox(1.7, 0.7, 1.3, 4.5, 0.35, 2, 0x444444);
+
+    // Конфорки
+    for (const x of [-4.5, 4.5]) {
+        const burner = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.38, 0.38, 0.08, 32),
+            new THREE.MeshStandardMaterial({ color: 0x222222 })
+        );
+
+        burner.position.set(x, 0.76, 2);
+        scene.add(burner);
+    }
+
+    createIngredient("tomato", 180, 180);
+    createIngredient("lettuce", 620, 180);
+
+    animate();
+}
+
+function addBox(width, height, depth, x, y, z, color) {
+    const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(width, height, depth),
+        new THREE.MeshStandardMaterial({ color })
+    );
+
+    mesh.position.set(x, y, z);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+
+    scene.add(mesh);
+
+    return mesh;
+}
+
+// Создание объёмного продукта
+function createIngredient(name, x, y) {
+    let object;
+
+    if (name === "tomato") {
+        object = new THREE.Group();
+
+        const tomato = new THREE.Mesh(
+            new THREE.SphereGeometry(0.3, 24, 24),
+            new THREE.MeshStandardMaterial({ color: 0xe53935 })
+        );
+
+        tomato.scale.set(1, 0.8, 1);
+        object.add(tomato);
+
+        const leaf = new THREE.Mesh(
+            new THREE.ConeGeometry(0.12, 0.2, 5),
+            new THREE.MeshStandardMaterial({ color: 0x2e8b36 })
+        );
+
+        leaf.position.y = 0.27;
+        object.add(leaf);
+    } else {
+        object = new THREE.Group();
+
+        for (let i = 0; i < 5; i++) {
+            const leaf = new THREE.Mesh(
+                new THREE.SphereGeometry(0.25, 16, 16),
+                new THREE.MeshStandardMaterial({ color: 0x62b84d })
+            );
+
+            leaf.scale.set(1, 0.4, 1);
+            leaf.position.set(
+                Math.cos(i * 1.25) * 0.15,
+                0,
+                Math.sin(i * 1.25) * 0.15
+            );
+
+            object.add(leaf);
+        }
+    }
+
+    object.userData.name = name;
+
+    scene.add(object);
+
+    ingredientObjects[name] = object;
+
+    return object;
+}
+
+// Создание повара
+function createChef(color) {
+    const chef = new THREE.Group();
+
+    const body = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.28, 0.32, 0.65, 20),
+        new THREE.MeshStandardMaterial({ color })
+    );
+
+    body.position.y = 0.65;
+    chef.add(body);
+
+    const head = new THREE.Mesh(
+        new THREE.SphereGeometry(0.28, 24, 24),
+        new THREE.MeshStandardMaterial({ color: 0xffd2a0 })
+    );
+
+    head.position.y = 1.18;
+    chef.add(head);
+
+    const hat = new THREE.Mesh(
+        new THREE.SphereGeometry(0.28, 20, 20),
+        new THREE.MeshStandardMaterial({ color: 0xffffff })
+    );
+
+    hat.scale.y = 0.65;
+    hat.position.y = 1.48;
+    chef.add(hat);
+
+    const face = new THREE.Mesh(
+        new THREE.BoxGeometry(0.18, 0.05, 0.03),
+        new THREE.MeshStandardMaterial({ color: 0x222222 })
+    );
+
+    face.position.set(0, 1.17, 0.26);
+    chef.add(face);
+
+    return chef;
+}
+
+// Обновление объектов по данным сервера
+function updateWorld() {
+    if (!scene || !currentState) return;
+
+    const players = currentState.players || {};
+
+    Object.entries(players).forEach(([id, player], index) => {
+        if (!playerObjects[id]) {
+            playerObjects[id] = createChef(
+                index === 0 ? 0x2196f3 : 0xffc107
+            );
+
+            scene.add(playerObjects[id]);
+        }
+
+        const object = playerObjects[id];
+
+        object.position.set(
+            (player.x - 400) / 100,
+            0,
+            (player.y - 300) / 100
+        );
+
+        if (player.held) {
+            object.userData.held = player.held;
+        } else {
+            object.userData.held = null;
+        }
     });
 
-    button.addEventListener("pointerup", event => {
-        event.preventDefault();
-        touchDirection = null;
+    Object.entries(ingredientObjects).forEach(([name, object]) => {
+        const item = currentState.ingredients?.[name];
+
+        if (!item) return;
+
+        object.visible = item.state !== "delivered" &&
+                         item.state !== "held";
+
+        if (object.visible) {
+            object.position.set(
+                (item.x - 400) / 100,
+                0.45,
+                (item.y - 300) / 100
+            );
+        }
     });
 
-    button.addEventListener("pointerleave", () => {
-        touchDirection = null;
-    });
+    $("score").textContent = currentState.score;
+    $("order").textContent = currentState.order;
+    $("notice").textContent = currentState.notice;
+}
 
-    button.addEventListener("pointercancel", () => {
-        touchDirection = null;
-    });
-});
+function animate() {
+    requestAnimationFrame(animate);
 
-// Перемещение персонажа
+    if (currentState?.started) {
+        updateMovement();
+    }
+
+    if (renderer) {
+        renderer.render(scene, camera);
+    }
+}
+
+// Управление
 function updateMovement() {
-    if (!currentState || !currentState.started) return;
+    const player = currentState?.players?.[socket.id];
 
-    myPlayer = currentState.players[socket.id];
-
-    if (!myPlayer) return;
+    if (!player) return;
 
     let dx = 0;
     let dy = 0;
 
-    if (
-        keys["arrowup"] ||
-        keys["w"] ||
-        touchDirection === "up"
-    ) dy -= 1;
-
-    if (
-        keys["arrowdown"] ||
-        keys["s"] ||
-        touchDirection === "down"
-    ) dy += 1;
-
-    if (
-        keys["arrowleft"] ||
-        keys["a"] ||
-        touchDirection === "left"
-    ) dx -= 1;
-
-    if (
-        keys["arrowright"] ||
-        keys["d"] ||
-        touchDirection === "right"
-    ) dx += 1;
+    if (direction === "up") dy = -1;
+    if (direction === "down") dy = 1;
+    if (direction === "left") dx = -1;
+    if (direction === "right") dx = 1;
 
     if (dx === 0 && dy === 0) return;
 
-    const length = Math.hypot(dx, dy);
-
-    dx /= length;
-    dy /= length;
-
     const now = Date.now();
 
-    if (now - lastMoveTime < 60) return;
+    if (now - lastMove < 65) return;
 
-    lastMoveTime = now;
+    lastMove = now;
 
-    const x = Math.max(
-        55,
-        Math.min(745, myPlayer.x + dx * moveSpeed)
-    );
+    const length = Math.hypot(dx, dy);
 
-    const y = Math.max(
-        90,
-        Math.min(515, myPlayer.y + dy * moveSpeed)
-    );
-
-    socket.emit("move", { x, y });
-}
-
-// Взаимодействие с предметами
-function interact() {
-    if (!currentState || !currentState.started) return;
-
-    socket.emit("interact", {}, result => {
-        if (result && !result.ok) {
-            noticeDisplay.textContent = "Нельзя выполнить действие.";
-        }
+    socket.emit("move", {
+        x: player.x + dx / length * 7,
+        y: player.y + dy / length * 7
     });
 }
 
-document.getElementById("actionBtn").addEventListener(
-    "click",
-    interact
-);
+document.querySelectorAll("[data-dir]").forEach(button => {
+    button.addEventListener("pointerdown", event => {
+        event.preventDefault();
+        direction = button.dataset.dir;
+    });
+
+    ["pointerup", "pointercancel", "pointerleave"].forEach(eventName => {
+        button.addEventListener(eventName, () => {
+            if (direction === button.dataset.dir) {
+                direction = null;
+            }
+        });
+    });
+});
+
+$("actionBtn").addEventListener("click", () => {
+    socket.emit("interact", {}, result => {
+        if (!result?.ok) {
+            $("notice").textContent = "Нельзя выполнить действие.";
+        }
+    });
+});
 
 document.addEventListener("keydown", event => {
+    const keys = {
+        ArrowUp: "up",
+        w: "up",
+        ArrowDown: "down",
+        s: "down",
+        ArrowLeft: "left",
+        a: "left",
+        ArrowRight: "right",
+        d: "right"
+    };
+
+    if (keys[event.key]) direction = keys[event.key];
+
     if (event.code === "Space" && !event.repeat) {
-        event.preventDefault();
-        interact();
+        $("actionBtn").click();
     }
 });
 
-// Рисование кухни
-function drawKitchen() {
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+document.addEventListener("keyup", () => {
+    direction = null;
+});
 
-    // Пол
-    ctx.fillStyle = "#b98b59";
-    ctx.fillRect(0, 0, 800, 600);
+window.addEventListener("resize", () => {
+    if (!renderer) return;
 
-    // Плитка
-    ctx.strokeStyle = "rgba(70,40,20,0.2)";
-    ctx.lineWidth = 2;
+    const container = $("game3d");
 
-    for (let x = 0; x <= 800; x += 50) {
-        ctx.beginPath();
-        ctx.moveTo(x, 0);
-        ctx.lineTo(x, 600);
-        ctx.stroke();
-    }
+    camera.aspect = container.clientWidth / container.clientHeight;
+    camera.updateProjectionMatrix();
 
-    for (let y = 0; y <= 600; y += 50) {
-        ctx.beginPath();
-        ctx.moveTo(0, y);
-        ctx.lineTo(800, y);
-        ctx.stroke();
-    }
+    renderer.setSize(
+        container.clientWidth,
+        container.clientHeight
+    );
+});
 
-    // Стол для заказа
-    ctx.fillStyle = "#69452d";
-    ctx.fillRect(300, 55, 200, 85);
-
-    ctx.fillStyle = "#f4d3a1";
-    ctx.fillRect(310, 65, 180, 65);
-
-    ctx.fillStyle = "#3b2415";
-    ctx.font = "bold 18px Arial";
-    ctx.textAlign = "center";
-    ctx.fillText("СТОЛ ЗАКАЗОВ", 400, 105);
-
-    // Ингредиенты
-    const ingredients = currentState?.ingredients || {};
-
-    Object.entries(ingredients).forEach(([name, item]) => {
-        if (item.state === "delivered" || item.state === "held") {
-            return;
-        }
-
-        ctx.beginPath();
-        ctx.arc(item.x, item.y, 23, 0, Math.PI * 2);
-
-        ctx.fillStyle =
-            name === "tomato" ? "#e53935" : "#62b84d";
-
-        ctx.fill();
-
-        ctx.lineWidth = 3;
-        ctx.strokeStyle = "#ffffff";
-        ctx.stroke();
-
-        ctx.fillStyle = "#ffffff";
-        ctx.font = "bold 12px Arial";
-        ctx.fillText(
-            name === "tomato" ? "ТОМАТ" : "САЛАТ",
-            item.x,
-            item.y + 42
-        );
-    });
-
-    // Игроки
-    const players = currentState?.players || {};
-
-    Object.entries(players).forEach(([id, player], index) => {
-        const color = index === 0 ? "#2196f3" : "#ffca28";
-
-        // Тень
-        ctx.beginPath();
-        ctx.ellipse(
-            player.x,
-            player.y + 18,
-            20,
-            8,
-            0,
-            0,
-            Math.PI * 2
-        );
-
-        ctx.fillStyle = "rgba(0,0,0,0.2)";
-        ctx.fill();
-
-        // Повар
-        ctx.beginPath();
-        ctx.arc(player.x, player.y, 20, 0, Math.PI * 2);
-
-        ctx.fillStyle = color;
-        ctx.fill();
-
-        ctx.lineWidth = 3;
-        ctx.strokeStyle = "#ffffff";
-        ctx.stroke();
-
-        // Лицо
-        ctx.fillStyle = "#ffffff";
-        ctx.beginPath();
-        ctx.arc(player.x - 6, player.y - 3, 3, 0, Math.PI * 2);
-        ctx.arc(player.x + 6, player.y - 3, 3, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Имя
-        ctx.fillStyle = "#ffffff";
-        ctx.font = "bold 13px Arial";
-        ctx.fillText(player.name || "Повар", player.x, player.y - 30);
-
-        // Предмет в руках
-        if (player.held) {
-            ctx.beginPath();
-            ctx.arc(player.x + 23, player.y - 20, 10, 0, Math.PI * 2);
-
-            ctx.fillStyle =
-                player.held === "tomato" ? "#e53935" : "#62b84d";
-
-            ctx.fill();
-        }
-    });
-
-    // Подсказка
-    ctx.fillStyle = "#ffffff";
-    ctx.font = "bold 16px Arial";
-    ctx.fillText("Собирайте продукты и относите их на стол!", 400, 575);
-}
-
-// Игровой цикл
-function gameLoop() {
-    updateMovement();
-
-    if (currentState?.started) {
-        drawKitchen();
-    }
-
-    requestAnimationFrame(gameLoop);
-}
-
-gameLoop();
-
-// Автоматическое подключение по ссылке
-const urlParams = new URLSearchParams(location.search);
-const inviteCode = urlParams.get("room");
+// Подключение по приглашению
+const params = new URLSearchParams(location.search);
+const inviteCode = params.get("room");
 
 if (inviteCode) {
     roomInput.value = inviteCode.toUpperCase();
