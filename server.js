@@ -6,138 +6,242 @@ const crypto = require("crypto");
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server);
+
 const PORT = process.env.PORT || 3000;
+
 app.use(express.static("public"));
-app.get("/health", (_, res) => res.json({ ok: true }));
+
+app.get("/health", (req, res) => {
+    res.json({ ok: true });
+});
 
 const rooms = new Map();
-const makeCode = () => crypto.randomBytes(3).toString("hex").toUpperCase();
-const spots = {
-  tomato: { x: -3, z: -1, label: "Помидор" },
-  lettuce: { x: 3, z: -1, label: "Салат" }
-};
-function newRoom() {
-  return {
-    players: {},
-    ingredients: {
-      tomato: { ...spots.tomato, state: "raw" },
-      lettuce: { ...spots.lettuce, state: "raw" }
-    },
-    score: 0,
-    order: "Заказ: салат из помидора и зелени",
-    notice: "Возьмите ингредиенты и отнесите их на стол выдачи."
-  };
+
+function makeCode() {
+    return crypto.randomBytes(3).toString("hex").toUpperCase();
 }
-function snapshot(room) {
-  return {
-    players: Object.fromEntries(Object.entries(room.players).map(([id,p]) => [id, {
-      x:p.x, z:p.z, name:p.name, held:p.held
-    }])),
-    ingredients: room.ingredients,
-    score: room.score,
-    order: room.order,
-    notice: room.notice
-  };
+
+function createRoom(hostId) {
+    return {
+        hostId,
+        started: false,
+        players: {},
+        ingredients: {
+            tomato: { x: 180, y: 180, state: "raw" },
+            lettuce: { x: 620, y: 180, state: "raw" }
+        },
+        score: 0,
+        order: "Приготовьте салат!",
+        notice: "Ожидаем второго повара."
+    };
 }
-function broadcast(code) {
-  const room = rooms.get(code);
-  if (room) io.to(code).emit("state", snapshot(room));
+
+function getState(room) {
+    return {
+        hostId: room.hostId,
+        started: room.started,
+        players: room.players,
+        ingredients: room.ingredients,
+        score: room.score,
+        order: room.order,
+        notice: room.notice
+    };
 }
-function join(socket, code, name, cb) {
-  const room = rooms.get(code);
-  if (!room) return cb?.({ok:false,error:"Комната не найдена."});
-  if (Object.keys(room.players).length >= 2 && !room.players[socket.id])
-    return cb?.({ok:false,error:"В комнате уже два игрока."});
-  if (socket.data.room && rooms.has(socket.data.room)) {
-    const oldCode = socket.data.room;
-    const oldRoom = rooms.get(oldCode);
-    delete oldRoom.players[socket.id];
-    broadcast(oldCode);
-    socket.leave(oldCode);
-  }
-  const index = Object.keys(room.players).length;
-  room.players[socket.id] = {
-    x: index === 0 ? -1.5 : 1.5,
-    z: 3.3,
-    name: String(name || `Повар ${index+1}`).slice(0,18),
-    held: null
-  };
-  socket.data.room = code;
-  socket.join(code);
-  cb?.({ok:true,code,playerId:socket.id});
-  broadcast(code);
+
+function updateRoom(code) {
+    const room = rooms.get(code);
+    if (room) io.to(code).emit("state", getState(room));
 }
-io.on("connection", socket => {
-  socket.on("createRoom", ({name} = {}, cb) => {
-    let code = makeCode();
-    while (rooms.has(code)) code = makeCode();
-    rooms.set(code, newRoom());
-    join(socket, code, name, cb);
-  });
-  socket.on("joinRoom", ({code,name} = {}, cb) => {
-    join(socket, String(code || "").trim().toUpperCase(), name, cb);
-  });
-  socket.on("move", ({x,z} = {}) => {
-    const room = rooms.get(socket.data.room);
-    const p = room?.players[socket.id];
-    if (!p || !Number.isFinite(x) || !Number.isFinite(z)) return;
-    p.x = Math.max(-5.1, Math.min(5.1,x));
-    p.z = Math.max(-4.1, Math.min(4.1,z));
-    broadcast(socket.data.room);
-  });
-  socket.on("interact", (_, cb) => {
-    const code = socket.data.room, room = rooms.get(code), p = room?.players[socket.id];
-    if (!p) return;
-    const plate = {x:0,z:-3.5};
-    if (p.held) {
-      if (Math.hypot(p.x-plate.x,p.z-plate.z) < 1.9) {
-        room.ingredients[p.held].state = "delivered";
-        p.held = null;
-        room.notice = "Ингредиент отправлен на стол!";
-        const allDone = Object.values(room.ingredients).every(i => i.state === "delivered");
-        if (allDone) {
-          room.score += 100;
-          room.order = "Заказ выполнен! +100 очков";
-          room.notice = "Отличная работа! Следующий салат уже готов.";
-          room.ingredients = {
-            tomato: {...spots.tomato,state:"raw"},
-            lettuce: {...spots.lettuce,state:"raw"}
-          };
-        }
-      } else {
-        const item = room.ingredients[p.held];
-        item.state = "raw";
-        item.x = p.x;
-        item.z = p.z;
-        p.held = null;
-        room.notice = "Ингредиент положен на пол.";
-      }
-    } else {
-      const candidates = Object.entries(room.ingredients)
-        .filter(([,i]) => i.state === "raw")
-        .map(([key,i]) => ({key,dist:Math.hypot(p.x-i.x,p.z-i.z)}))
-        .filter(i => i.dist < 1.8)
-        .sort((a,b) => a.dist-b.dist);
-      if (candidates.length) {
-        const key = candidates[0].key;
-        p.held = key;
-        room.ingredients[key].state = "held";
-        room.notice = `${spots[key].label} у вас в руках. Отнесите его на стол выдачи.`;
-      } else if (Math.hypot(p.x-plate.x,p.z-plate.z) < 1.9) {
-        room.notice = "Подойдите к помидору или зелени, чтобы взять ингредиент.";
-      } else {
-        room.notice = "Подойдите к продукту и нажмите «ВЗЯТЬ / ПОЛОЖИТЬ».";
-      }
+
+function joinRoom(socket, code, name, callback) {
+    const room = rooms.get(code);
+
+    if (!room) {
+        return callback?.({ ok: false, error: "Комната не найдена." });
     }
-    broadcast(code);
-    cb?.({ok:true});
-  });
-  socket.on("disconnect", () => {
-    const code = socket.data.room, room = rooms.get(code);
-    if (!room) return;
-    delete room.players[socket.id];
-    broadcast(code);
-    if (!Object.keys(room.players).length) rooms.delete(code);
-  });
+
+    if (room.started) {
+        return callback?.({ ok: false, error: "Игра уже началась." });
+    }
+
+    if (Object.keys(room.players).length >= 2) {
+        return callback?.({ ok: false, error: "Комната заполнена." });
+    }
+
+    const index = Object.keys(room.players).length;
+
+    room.players[socket.id] = {
+        x: index === 0 ? 330 : 470,
+        y: 450,
+        name: String(name || "Повар").slice(0, 18),
+        held: null
+    };
+
+    socket.data.room = code;
+    socket.join(code);
+
+    callback?.({ ok: true, code });
+    updateRoom(code);
+}
+
+io.on("connection", socket => {
+
+    socket.on("createRoom", ({ name } = {}, callback) => {
+        let code = makeCode();
+
+        while (rooms.has(code)) {
+            code = makeCode();
+        }
+
+        rooms.set(code, createRoom(socket.id));
+        joinRoom(socket, code, name, callback);
+    });
+
+    socket.on("joinRoom", ({ code, name } = {}, callback) => {
+        joinRoom(
+            socket,
+            String(code || "").trim().toUpperCase(),
+            name,
+            callback
+        );
+    });
+
+    socket.on("startGame", (_, callback) => {
+        const code = socket.data.room;
+        const room = rooms.get(code);
+
+        if (!room) {
+            return callback?.({ ok: false, error: "Комната не найдена." });
+        }
+
+        if (room.hostId !== socket.id) {
+            return callback?.({
+                ok: false,
+                error: "Начать игру может только создатель."
+            });
+        }
+
+        if (Object.keys(room.players).length !== 2) {
+            return callback?.({
+                ok: false,
+                error: "Ждём второго игрока."
+            });
+        }
+
+        room.started = true;
+        room.notice = "Игра началась! Собирайте ингредиенты.";
+        room.order = "Заказ: помидор + зелень";
+
+        updateRoom(code);
+        callback?.({ ok: true });
+    });
+
+    socket.on("move", ({ x, y } = {}) => {
+        const room = rooms.get(socket.data.room);
+        const player = room?.players[socket.id];
+
+        if (!player || !room.started) return;
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+
+        player.x = Math.max(55, Math.min(745, x));
+        player.y = Math.max(90, Math.min(515, y));
+
+        updateRoom(socket.data.room);
+    });
+
+    socket.on("interact", (_, callback) => {
+        const code = socket.data.room;
+        const room = rooms.get(code);
+        const player = room?.players[socket.id];
+
+        if (!player || !room.started) {
+            return callback?.({ ok: false });
+        }
+
+        const counter = { x: 400, y: 105 };
+
+        if (player.held) {
+            if (
+                Math.hypot(
+                    player.x - counter.x,
+                    player.y - counter.y
+                ) < 100
+            ) {
+                room.ingredients[player.held].state = "delivered";
+                player.held = null;
+
+                const completed = Object.values(room.ingredients)
+                    .every(item => item.state === "delivered");
+
+                if (completed) {
+                    room.score += 100;
+
+                    room.ingredients = {
+                        tomato: { x: 180, y: 180, state: "raw" },
+                        lettuce: { x: 620, y: 180, state: "raw" }
+                    };
+
+                    room.notice = "Заказ выполнен! +100 очков!";
+                    room.order = "Следующий заказ: салат!";
+                } else {
+                    room.notice = "Ингредиент доставлен! Нужен ещё один.";
+                }
+            } else {
+                const item = room.ingredients[player.held];
+
+                item.x = player.x;
+                item.y = player.y;
+                item.state = "raw";
+
+                player.held = null;
+                room.notice = "Ингредиент положен на пол.";
+            }
+        } else {
+            const nearby = Object.entries(room.ingredients)
+                .filter(([, item]) => item.state === "raw")
+                .map(([key, item]) => ({
+                    key,
+                    distance: Math.hypot(
+                        player.x - item.x,
+                        player.y - item.y
+                    )
+                }))
+                .filter(item => item.distance < 75)
+                .sort((a, b) => a.distance - b.distance)[0];
+
+            if (nearby) {
+                player.held = nearby.key;
+                room.ingredients[nearby.key].state = "held";
+                room.notice = "Ингредиент взят! Отнесите его на стол.";
+            } else {
+                room.notice = "Подойдите ближе к ингредиенту!";
+            }
+        }
+
+        updateRoom(code);
+        callback?.({ ok: true });
+    });
+
+    socket.on("disconnect", () => {
+        const code = socket.data.room;
+        const room = rooms.get(code);
+
+        if (!room) return;
+
+        delete room.players[socket.id];
+
+        if (room.hostId === socket.id) {
+            room.notice = "Создатель комнаты отключился.";
+        }
+
+        updateRoom(code);
+
+        if (Object.keys(room.players).length === 0) {
+            rooms.delete(code);
+        }
+    });
 });
-server.listen(PORT, () => console.log(`Kitchen Chaos listening on ${PORT}`));
+
+server.listen(PORT, () => {
+    console.log("Kitchen Chaos запущен на порту " + PORT);
+});
