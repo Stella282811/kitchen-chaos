@@ -2,50 +2,68 @@
 <html lang="ru">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>Kitchen Chaos</title>
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
-    <div id="app">
-        <h1>🍔 KITCHEN CHAOS</h1>
-        <p>Два повара. Одна кухня. Полный хаос.</p>
 
-        <div id="menu">
-            <input id="roomInput" placeholder="Код комнаты">
-            <button id="createRoom">Создать комнату</button>
-            <button id="joinRoom">Присоединиться</button>
+<div id="menu" class="screen">
+    <h1>KITCHEN CHAOS</h1>
+    <p>Два повара. Одна кухня. Полный хаос.</p>
+
+    <input id="playerName" placeholder="Имя повара" maxlength="18">
+
+    <button id="createBtn">СОЗДАТЬ КОМНАТУ</button>
+
+    <div class="divider">ИЛИ</div>
+
+    <input id="roomCode" placeholder="КОД КОМНАТЫ" maxlength="6">
+    <button id="joinBtn">ПРИСОЕДИНИТЬСЯ</button>
+
+    <p id="menuMessage"></p>
+</div>
+
+<div id="lobby" class="screen hidden">
+    <h1>КОМНАТА</h1>
+    <p>Код приглашения:</p>
+    <h2 id="roomCodeDisplay"></h2>
+    <button id="copyBtn">СКОПИРОВАТЬ ССЫЛКУ</button>
+
+    <p id="playersCount">Игроки: 1/2</p>
+    <div id="playersList"></div>
+
+    <button id="startBtn" class="hidden">НАЧАТЬ ИГРУ</button>
+    <p id="lobbyMessage">Ожидаем второго повара...</p>
+</div>
+
+<div id="game" class="screen hidden">
+    <header>
+        <h2>KITCHEN CHAOS</h2>
+        <div>Очки: <span id="score">0</span></div>
+    </header>
+
+    <div id="order">Приготовьте салат!</div>
+    <div id="notice"></div>
+
+    <canvas id="gameCanvas" width="800" height="600"></canvas>
+
+    <div id="controls">
+        <div class="directions">
+            <button data-dir="up">▲</button>
+            <div>
+                <button data-dir="left">◀</button>
+                <button data-dir="down">▼</button>
+                <button data-dir="right">▶</button>
+            </div>
         </div>
 
-        <div id="game"></div>
+        <button id="actionBtn">ВЗЯТЬ / ПОЛОЖИТЬ</button>
     </div>
+</div>
 
-    <script src="/socket.io/socket.io.js"></script>
-    <script src="game.js"></script>
-</body>
-</html><!DOCTYPE html>
-<html lang="ru">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Kitchen Chaos</title>
-    <link rel="stylesheet" href="style.css">
-</head>
-<body>
-    <div id="app">
-        <h1>🍔 KITCHEN CHAOS</h1>
-        <p>Два повара. Одна кухня. Полный хаос.</p>
+<script src="/socket.io/socket.io.js"></script>
+<script src="game.js"></script>
 
-        <div id="menu">
-            <input id="roomInput" placeholder="Код комнаты">
-            <button id="createRoom">Создать комнату</button>
-            <button id="joinRoom">Присоединиться</button>
-        </div>
-
-        <div id="game"></div>
-    </div>
-
-    <script src="/socket.io/socket.io.js"></script>
-    <script src="game.js"></script>
 </body>
 </html>
